@@ -19,6 +19,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from src.data.sensor_selection import sensors_with_usage
 from src.training.measurement_window import build_sensor_arrays
 
 
@@ -197,7 +198,7 @@ def _write_x0_bounds(output_dir: Path, version: str) -> None:
     print(f"x0-Schranken: [{bounds['x0_min']:.4f}, {bounds['x0_max']:.4f}]")
 
 
-def build_and_save_training_data(sensor_table_path: Path, split_dir: Path, output_dir: Path, covariate_columns: list[str], version: str, seed: int, ratio_train: float, ratio_val: float, ratio_test: float, build_windows: bool = True) -> None:
+def build_and_save_training_data(sensor_table_path: Path, split_dir: Path, output_dir: Path, covariate_columns: list[str], version: str, seed: int, ratio_train: float, ratio_val: float, ratio_test: float, build_windows: bool = True, location_usage: list[str] | None = None) -> None:
     """
     Baut X/Y/Index für eine Datenversion. Ein vorhandener Split wird geladen, sonst neu erzeugt.
 
@@ -206,6 +207,8 @@ def build_and_save_training_data(sensor_table_path: Path, split_dir: Path, outpu
     prev_h23, falls es als Kovariate verwendet wird.
 
     build_windows: False überspringt measurement_windows.pkl (für Versionen ohne Encoder).
+    location_usage: beschränkt die Zeilen auf diese Gebäudenutzungen. Split und
+    measurement_windows.pkl umfassen weiterhin alle Sensoren, da sie von allen Versionen geteilt werden.
     """
     df = pd.read_parquet(sensor_table_path)
     sensor_ids = sorted(df.index.get_level_values("sensor_id").unique())
@@ -227,6 +230,10 @@ def build_and_save_training_data(sensor_table_path: Path, split_dir: Path, outpu
     windows_path = output_dir / "measurement_windows.pkl"
     if build_windows and not windows_path.exists():
         save_sensor_arrays(df, sensor_ids, windows_path)
+
+    if location_usage is not None:
+        selected = sensors_with_usage(location_usage)
+        splits = {name: [sid for sid in ids if sid in selected] for name, ids in splits.items()}
 
     all_covariate_columns = [c for c in df.columns if c not in NON_COVARIATE_COLUMNS]
     partial_columns = [c for c in covariate_columns if c in PARTIAL_COVERAGE_COVARIATES]
@@ -288,4 +295,5 @@ if __name__ == "__main__":
             ratio_val=run["split"]["val"],
             ratio_test=run["split"]["test"],
             build_windows=(version in versions_needing_windows),
+            location_usage=run["location_usage"],
         )

@@ -40,7 +40,10 @@ def load_model_config(path: Path) -> dict:
 
     encoder.type ist null oder "patch"; bei null wird cross_attn deaktiviert.
 
-    Returns: dict mit version, version_suffix, split, covariate_columns, denoiser, encoder,
+    location_usage (optional) beschränkt die Trainingsdaten auf Gebäudenutzungen, z.B. ["Haushalt"];
+    ohne Angabe werden alle Sensoren verwendet.
+
+    Returns: dict mit version, version_suffix, location_usage, split, covariate_columns, denoiser, encoder,
     encoder_params, token_columns, measurement_min_days, measurement_max_days sowie allen
     Schlüsseln aus `training:`.
     """
@@ -97,6 +100,7 @@ def load_model_config(path: Path) -> dict:
     return {
         "version": raw["version"],
         "version_suffix": version_suffix,
+        "location_usage": raw.get("location_usage"),
         "split": raw["split"],
         "covariate_columns": covariate_columns,
         "denoiser": denoiser,
@@ -122,7 +126,7 @@ def _reject_removed(path: Path, section: str, block: dict, removed: set[str]) ->
 def _validate_runs(runs: list[dict]) -> None:
     """
     Prüft die Configs gegeneinander: alle nutzen denselben Split, und Configs mit gleicher
-    version haben identische covariate_columns.
+    version haben identische covariate_columns und dieselbe location_usage.
     """
     if not runs:
         return
@@ -146,6 +150,11 @@ def _validate_runs(runs: list[dict]) -> None:
                 f"Configs '{run['version_suffix']}' und '{other['version_suffix']}' teilen sich "
                 f"version='{v}', haben aber unterschiedliche covariate_columns - wuerde zu falsch "
                 f"gecachten Trainingsdaten fuehren. Entweder version-Werte trennen oder die Felder angleichen."
+            )
+        if run["location_usage"] != other["location_usage"]:
+            raise ValueError(
+                f"Configs '{run['version_suffix']}' und '{other['version_suffix']}' teilen sich "
+                f"version='{v}', haben aber unterschiedliche location_usage."
             )
 
 

@@ -6,9 +6,14 @@ werden je Test-Sensor berechnet:
   - Zeitkontext-Fehler (evaluation_metrics.duration_curve_error_per_sensor) mit Zerlegung in
     global und Struktur.
   - Tagesgrenzen-Sprungfaktor (day_boundary_error_per_sensor).
+  - Haushaltsmetriken (household_metrics): Autokorrelation, Rampen, Tagesspitzen, Tagesenergie.
+Je Checkpoint zusätzlich Gleichzeitigkeit und Abstand zum ähnlichsten Trainingstag.
+Ausgewertet werden nur Sensoren mit location_usage aus --location-usage (Default: Haushalt), auch
+bei Modellen, die auf allen Gebäuden trainiert wurden.
 Alle Werte in der normierten Skala (1e-2 = ein Prozent der Jahresmittellast).
 
 Aufruf (Repo-Root): python -m src.evaluation.compare_cached_samples [--versions main ...]
+Ohne --versions: alle Modelle aus configs/runs.yml und das Referenzmodell main.
 Ausgabe unter results/: cached_eval_summary.csv (eine Zeile je Checkpoint und Variante),
 cached_eval_by_variant.csv (Mittel/SD über die Trainings-Seeds je Architekturvariante),
 cached_eval_per_sensor.csv, cached_eval_per_context.csv.
@@ -21,14 +26,21 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.data.sensor_selection import sensors_with_usage
+from src.evaluation.household_metrics import nearest_train_distance, profile_metrics_per_sensor, simultaneity
 from src.evaluation.evaluation_metrics import duration_curve_error_per_sensor, day_boundary_error_per_sensor
-from src.training.run_config import CACHE_VARIANTS, cache_stem, cache_variants, load_model_config, model_chains
+from src.training.run_config import CACHE_VARIANTS, cache_stem, cache_variants, load_model_config, load_run_index, model_chains
 
 SAMPLES_DIR = Path("data/samples")
 RESULTS_DIR = Path("results")
 CONFIG_DIR = Path("configs")
 SENSOR_TABLE = Path("data/processed/openmeter/sensor_table.parquet")
 VARIANTS = CACHE_VARIANTS
+DATA_DIR = Path("data/processed/openmeter/training_data")
+# Auf allen Gebäuden trainiertes Hauptmodell, wird immer mit ausgewertet
+REFERENCE_VERSION = "main"
+# Datenversion, deren Trainingstage für nearest_train_distance verwendet werden
+HOUSEHOLD_DATA_VERSION = "haushalt"
 
 
 @lru_cache(maxsize=None)
@@ -55,10 +67,12 @@ def variant_stem(version_suffix: str, variant: str, population: str = "test", ca
 #   patch_<K>h[_seed<NN>]               - Patch-Längen, ohne Seed-Suffix Seed 9
 #   baseline[_h23|_category][_seed<NN>] - Modell ohne Encoder (Vorgänger)
 #   token[_seed<NN>]                    - Token-Denoiser (x_t in Patches), ohne Seed-Suffix Seed 9
+#   haushalt_<mlp|token|token_p24>[_seed<NN>] - nur auf Haushalten trainiert
 MAIN_RE = re.compile(r"^main(?:_(\w+))?$")
 PATCH_RE = re.compile(r"^patch_(\d+)h(?:_seed(\d+))?$")
 BASELINE_RE = re.compile(r"^baseline(?:_(h23|category))?(?:_seed(\d+))?$")
 TOKEN_RE = re.compile(r"^token(?:_seed(\d+))?$")
+HOUSEHOLD_RE = re.compile(r"^haushalt_(mlp|token|token_p24)(?:_seed(\d+))?$")
 
 # main-Suffix -> (patch, arch); arch == "base" kennzeichnet den Patch-Längen-Vergleich.
 _MAIN_ARCH = {
@@ -90,25 +104,31 @@ def parse_version_suffix(version_suffix: str) -> dict:
     elif (m := TOKEN_RE.match(version_suffix)):
         patch, arch = "p8", "token"
         seed, variant_tag = int(m.group(1)) if m.group(1) else 9, f"{patch}_{arch}"
+    elif (m := HOUSEHOLD_RE.match(version_suffix)):
+        patch, arch = "p8", f"haushalt_{m.group(1)}"
+        seed, variant_tag = int(m.group(2)) if m.group(2) else 9, arch
     else:
         raise ValueError(f"Unerwartetes version_suffix-Schema: {version_suffix!r} (erwartet "
-                         f"'main'[_<ablation>], 'patch_<K>h'[_seed<NN>], 'baseline'[_h23][_seed<NN>] oder 'token'[_seed<NN>])")
+                         f"'main'[_<ablation>], 'patch_<K>h'[_seed<NN>], 'baseline'[_h23][_seed<NN>], 'token'[_seed<NN>] oder 'haushalt_<arch>'[_seed<NN>])")
     return {"seed": seed, "patch": patch, "arch": arch, "model_variant": variant_tag}
 
 
-def discover_version_suffixes() -> list[str]:
-    return sorted(p.name for p in SAMPLES_DIR.iterdir()
-                  if p.is_dir() and (MAIN_RE.match(p.name) or PATCH_RE.match(p.name)
-                                     or BASELINE_RE.match(p.name) or TOKEN_RE.match(p.name)))
+def default_versions() -> list[str]:
+    """Modelle aus configs/runs.yml und das Referenzmodell."""
+    suffixes = [p.stem.removeprefix("config_") for p in load_run_index(CONFIG_DIR / "runs.yml")]
+    return list(dict.fromkeys([REFERENCE_VERSION, *suffixes]))
 
 
-def load_cache(version_suffix: str, variant: str, population: str = "test", cache_tag: str = "") -> dict | None:
+def load_cache(version_suffix: str, variant: str, population: str = "test", cache_tag: str = "",
+               sensors: set[str] | None = None) -> dict | None:
     path = SAMPLES_DIR / version_suffix / f"{variant_stem(version_suffix, variant, population, cache_tag)}.npz"
     if not path.exists():
         return None
     with np.load(path, allow_pickle=True) as data:
         cache = {k: data[k] for k in data.files}
     mask = cache["split"] == population
+    if sensors is not None:
+        mask &= np.isin(cache["sensor_id"], list(sensors))
     return {k: v[mask] for k, v in cache.items()}
 
 
@@ -132,8 +152,25 @@ def evaluate(version_suffix: str, variant: str, cache: dict) -> tuple[pd.DataFra
     per_sensor, per_context = duration_curve_error_per_sensor(cache["y_real"], cache["y_sample"], cache["sensor_id"], cache["day"], holiday)
     jumps = day_boundary_error_per_sensor(cache["y_real"], cache["y_sample"], cache["sensor_id"], cache["day"])
     per_sensor = per_sensor.merge(jumps[["sensor_id", "n_transitions", "jump_factor"]], on="sensor_id", how="left")
+    profile = profile_metrics_per_sensor(cache["y_real"], cache["y_sample"], cache["sensor_id"], cache["day"])
+    per_sensor = per_sensor.merge(profile, on="sensor_id", how="left")
     meta = {"version_suffix": version_suffix, "variant": variant, **parse_version_suffix(version_suffix)}
     return per_sensor.assign(**meta), per_context.assign(**meta)
+
+
+def evaluate_population(version_suffix: str, variant: str, cache: dict, y_train: np.ndarray | None) -> dict:
+    """Metriken über alle Sensoren eines Caches: Gleichzeitigkeit und Abstand zum Training."""
+    row = {"version_suffix": version_suffix, "variant": variant,
+           "simultaneity_real": simultaneity(cache["y_real"], cache["day"]),
+           "simultaneity_gen": simultaneity(cache["y_sample"], cache["day"])}
+    if y_train is not None:
+        row["nearest_train_real"] = nearest_train_distance(cache["y_real"], y_train)
+        row["nearest_train_gen"] = nearest_train_distance(cache["y_sample"], y_train)
+    return row
+
+
+PROFILE_METRICS = ["acf_error_1h", "acf_error_24h", "acf_error_168h", "ramp_error", "peak_error", "peak_ratio",
+                   "peak_hour_error", "daily_energy_error", "daily_energy_std_ratio"]
 
 
 def summarize(per_sensor: pd.DataFrame) -> pd.DataFrame:
@@ -150,6 +187,7 @@ def summarize(per_sensor: pd.DataFrame) -> pd.DataFrame:
             "error_hour_mean": g["error_hour"].mean(),
             "jump_factor_median": jf.median(), "jump_factor_mean": jf.mean(),
             "share_sensors_jump_gt_1_5": float((jf > 1.5).mean()),
+            **{f"{c}_median": g[c].median() for c in PROFILE_METRICS},
         })
     return pd.DataFrame(rows)
 
@@ -166,9 +204,11 @@ def aggregate_seeds(summary: pd.DataFrame) -> pd.DataFrame:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--versions", nargs="*", default=None, help="version_suffix-Liste (Default: alle unter data/samples/)")
+    ap.add_argument("--versions", nargs="*", default=None, help="version_suffix-Liste (Default: configs/runs.yml und main)")
     ap.add_argument("--population", choices=["test", "val"], default="test",
                     help="Welcher Split-Cache ausgewertet wird (Default test).")
+    ap.add_argument("--location-usage", nargs="*", default=["Haushalt"],
+                    help="Gebaeudenutzungen der ausgewerteten Sensoren (Default Haushalt); ohne Werte: alle.")
     ap.add_argument("--cache-tag", default="",
                     help="Namenssuffix der Caches, z.B. '_nseed1' oder '_wseed1' (siehe sample_population).")
     ap.add_argument("--out-prefix", default="cached_eval",
@@ -177,13 +217,19 @@ def main() -> None:
     args = ap.parse_args()
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    versions = args.versions or discover_version_suffixes()
+    versions = args.versions or default_versions()
     print(f"{len(versions)} Versionen: {versions}")
 
-    sensor_tables, context_tables = [], []
+    sensors = sensors_with_usage(args.location_usage) if args.location_usage else None
+    y_train_path = DATA_DIR / f"y_train_{HOUSEHOLD_DATA_VERSION}.npy"
+    y_train = np.load(y_train_path) if y_train_path.exists() else None
+    if y_train is None:
+        print(f"  [warn] {y_train_path} fehlt - Abstand zum Training wird nicht berechnet.")
+
+    sensor_tables, context_tables, population_rows = [], [], []
     for vs in versions:
         for variant in available_variants(vs):
-            cache = load_cache(vs, variant, args.population, args.cache_tag)
+            cache = load_cache(vs, variant, args.population, args.cache_tag, sensors)
             if cache is None:
                 mark = "FEHLT" if variant == "deployment" else "fehlt"
                 print(f"  [{mark}] {vs}/{variant}")
@@ -191,6 +237,7 @@ def main() -> None:
             ps, pc = evaluate(vs, variant, cache)
             sensor_tables.append(ps)
             context_tables.append(pc)
+            population_rows.append(evaluate_population(vs, variant, cache, y_train))
             jf = ps["jump_factor"].replace([np.inf, -np.inf], np.nan).median()
             print(f"  {vs:<20} {variant:<9} Zeitkontext-Fehler {ps['error_context'].mean()*1e2:6.2f}%  "
                   f"global {ps['error_global'].mean()*1e2:6.2f}  Struktur {ps['error_structure'].mean()*1e2:6.2f}  "
@@ -201,7 +248,7 @@ def main() -> None:
                          f"erst sample_population mit den passenden Optionen laufen lassen.")
     per_sensor = pd.concat(sensor_tables, ignore_index=True)
     per_context = pd.concat(context_tables, ignore_index=True)
-    summary = summarize(per_sensor)
+    summary = summarize(per_sensor).merge(pd.DataFrame(population_rows), on=["version_suffix", "variant"])
     by_variant = aggregate_seeds(summary)
 
     pre = args.out_prefix

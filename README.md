@@ -79,6 +79,9 @@ Der Dateiname der Config (`config_<name>.yml`) benennt Checkpoint, Trainingshist
 | `config_patch_{1,24}h_seed{12,20}.yml` | Patch-Länge mit anderem Trainings-Seed |
 | `config_main_l3.yml` | 3 Encoder-Layer |
 | `config_token.yml` | Token-Denoiser (`denoiser.type: token`): ein Token je Stunde von x_t, Self- und Cross-Attention je Block |
+| `config_haushalt_mlp.yml` | nur Haushalte (`location_usage: ["Haushalt"]`), Architektur wie `main`, ohne `energy_type` und `category` |
+| `config_haushalt_token.yml` | nur Haushalte, Token-Denoiser mit 24 Queries |
+| `config_haushalt_token_p24.yml` | nur Haushalte, Token-Denoiser mit einer Query (Kontrolle) |
 | `config_main_noenc.yml` | ohne Encoder |
 | `config_main_noh23.yml` | ohne `prev_h23` |
 | `config_main_nocat.yml` | ohne `category` |
@@ -88,6 +91,11 @@ Der Dateiname der Config (`config_<name>.yml`) benennt Checkpoint, Trainingshist
 | `config_baseline_seed{05,07,12,20}.yml` | Baseline mit anderem Trainings-Seed |
 | `config_baseline_h23.yml` | Baseline mit `prev_h23` |
 | `config_baseline_category.yml` | Baseline mit `category` statt `cluster` |
+
+**Haushaltsvergleich:** `configs/runs.yml` enthält auf diesem Branch nur die Haushaltsmodelle. Sie nutzen
+Split 99, gefiltert auf Haushalte (537 train / 65 val / 75 test). `compare_cached_samples` wertet nur diese
+75 Testhaushalte aus, auch für das Referenzmodell `main`, und berechnet zusätzlich die Metriken aus
+`household_metrics.py`. Abbildungen, die weitere Modelle aus `results/` lesen, benötigen den Stand auf `main`.
 
 Alle Modelle: 50 Epochen, Batch 512, Adam 1e-3, 500 Diffusionsschritte (linearer Schedule),
 EMA-Gewichte für Validierung und Checkpoints, sensorbasierter 80/10/10-Split (Seed 99,
