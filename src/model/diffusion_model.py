@@ -154,6 +154,164 @@ class ConditionedDenoiser(nn.Module):
         return self.output_proj(x)
 
 
+class TokenDenoiserBlock(nn.Module):
+    """
+    Transformer-Block des TokenDenoiser: Self-Attention zwischen den x_t-Tokens, Cross-Attention
+    auf die Kontext-Tokens des Encoders und FFN, jeweils mit Residual-Verbindung.
+    Jeder Sublayer wird über adaLN-Zero (Peebles & Xie, 2023) auf Diffusionsschritt und
+    Kovariaten konditioniert. Da die Modulation vor der Attention wirkt, hängen auch die Queries
+    der Cross-Attention vom Diffusionsschritt und vom Zieltag ab.
+
+    Args:
+        dim (int): Token-Dimension.
+        emb_dim (int): Dimension des Konditionsembeddings.
+        num_heads (int): Anzahl Attention-Heads.
+        ffn_dim (int): Zwischendimension des FFN.
+        kv_dim (int | None): Dimension der Kontext-Tokens; None = Block ohne Cross-Attention.
+        cross_attn_dropout (float): Dropout auf den Cross-Attention-Output vor dem Residual-Add.
+    """
+    def __init__(self, dim, emb_dim, num_heads, ffn_dim, kv_dim=None, cross_attn_dropout=0.0):
+        super().__init__()
+
+        self.norm_self = nn.LayerNorm(dim, elementwise_affine=False)
+        self.self_attn = nn.MultiheadAttention(embed_dim=dim, num_heads=num_heads, batch_first=True)
+
+        if kv_dim is not None:
+            self.norm_cross = nn.LayerNorm(dim, elementwise_affine=False)
+            self.cross_attn = nn.MultiheadAttention(embed_dim=dim, kdim=kv_dim, vdim=kv_dim, num_heads=num_heads, batch_first=True)
+            self.cross_dropout = nn.Dropout(cross_attn_dropout)
+        else:
+            self.cross_attn = None
+
+        self.norm_ffn = nn.LayerNorm(dim, elementwise_affine=False)
+        self.ffn = nn.Sequential(
+            nn.Linear(dim, ffn_dim),
+            nn.GELU(),
+            nn.Linear(ffn_dim, dim))
+
+        # Je Sublayer scale, shift und gate. Null-Initialisierung: der Block startet als Identität.
+        self.n_modulations = 9 if kv_dim is not None else 6
+        self.modulation = nn.Sequential(nn.SiLU(), nn.Linear(emb_dim, self.n_modulations * dim))
+        nn.init.zeros_(self.modulation[1].weight)
+        nn.init.zeros_(self.modulation[1].bias)
+
+    def forward(self, x, emb, context=None, context_padding_mask=None):
+        """
+        Args:
+            x (torch.FloatTensor): [batch, n_tokens, dim].
+            emb (torch.FloatTensor): [batch, emb_dim].
+            context (torch.FloatTensor, optional): [batch, n_context, kv_dim].
+            context_padding_mask (torch.BoolTensor, optional): [batch, n_context], True an Padding-Positionen.
+        """
+        mod = self.modulation(emb).unsqueeze(1).chunk(self.n_modulations, dim=-1)
+
+        scale, shift, gate = mod[0:3]
+        h = self.norm_self(x) * (1 + scale) + shift
+        h, _ = self.self_attn(h, h, h, need_weights=False)
+        x = x + gate * h
+
+        if self.cross_attn is not None:
+            scale, shift, gate = mod[6:9]
+            h = self.norm_cross(x) * (1 + scale) + shift
+            h, _ = self.cross_attn(query=h, key=context, value=context, key_padding_mask=context_padding_mask, need_weights=False)
+            x = x + gate * self.cross_dropout(h)
+
+        scale, shift, gate = mod[3:6]
+        h = self.norm_ffn(x) * (1 + scale) + shift
+        return x + gate * self.ffn(h)
+
+
+class TokenDenoiser(nn.Module):
+    """
+    Denoiser, der x_t in Patches der Länge patch_len zerlegt und je Patch ein Token führt.
+    Jedes Token stellt in der Cross-Attention eine eigene Query, sodass jede Stunde des
+    Zieltags auf andere Abschnitte der Messung zugreifen kann (im ConditionedDenoiser gibt es eine
+    Query für den gesamten Tag). Schnittstelle von forward() wie beim ConditionedDenoiser.
+
+    Args:
+        seq_len (int): Länge der Ausgabe in Stunden.
+        n_features (int): Anzahl der Merkmale in der Konditionierung.
+        hidden_dim (int): Token-Dimension.
+        time_dim (int): Dimension des Zeit- und des Konditionsembeddings.
+        n_layers (int): Anzahl der TokenDenoiserBlocks.
+        num_heads (int): Anzahl Attention-Heads.
+        ffn_dim (int): Zwischendimension des FFN.
+        patch_len (int): Patch-Länge von x_t in Stunden; muss seq_len teilen.
+        cross_attn (bool): Ob die Blöcke Cross-Attention auf den Encoder-Kontext enthalten.
+        context_dim (int): Dimension der Encoder-Kontext-Tokens.
+        cross_attn_dropout (float): Dropout auf den Cross-Attention-Output.
+    """
+    def __init__(self, seq_len=24, n_features=28, hidden_dim=128, time_dim=64, n_layers=3, num_heads=4, ffn_dim=256, patch_len=1, cross_attn=True, context_dim=128, cross_attn_dropout=0.0):
+        super().__init__()
+
+        if seq_len % patch_len != 0:
+            raise ValueError(f"patch_len={patch_len} teilt seq_len={seq_len} nicht.")
+        self.patch_len = patch_len
+        self.time_dim = time_dim
+        n_tokens = seq_len // patch_len
+
+        self.time_mlp = nn.Sequential(
+            nn.Linear(time_dim, time_dim),
+            nn.SiLU(),
+            nn.Linear(time_dim, time_dim))
+
+        self.cond_mlp = nn.Sequential(
+            nn.Linear(n_features, time_dim),
+            nn.SiLU(),
+            nn.Linear(time_dim, time_dim))
+
+        self.input_proj = nn.Linear(patch_len, hidden_dim)
+        # Gelerntes Positions-Encoding, entspricht der Tageszeit des Tokens
+        self.pos_emb = nn.Parameter(torch.randn(1, n_tokens, hidden_dim) * 0.02)
+
+        self.context_norm = nn.LayerNorm(context_dim) if cross_attn else None
+
+        emb_dim = time_dim * 2
+        self.blocks = nn.ModuleList([
+            TokenDenoiserBlock(hidden_dim, emb_dim, num_heads, ffn_dim,
+                               kv_dim=context_dim if cross_attn else None, cross_attn_dropout=cross_attn_dropout)
+            for _ in range(n_layers)
+        ])
+
+        self.output_norm = nn.LayerNorm(hidden_dim, elementwise_affine=False)
+        self.output_modulation = nn.Sequential(nn.SiLU(), nn.Linear(emb_dim, 2 * hidden_dim))
+        self.output_proj = nn.Linear(hidden_dim, patch_len)
+        for layer in (self.output_modulation[1], self.output_proj):
+            nn.init.zeros_(layer.weight)
+            nn.init.zeros_(layer.bias)
+
+    def forward(self, xt, t, cond, context=None, context_padding_mask=None):
+        if self.context_norm is not None:
+            if context is None:
+                raise ValueError("context=None, aber cross_attn=True - fuer ein kontextfreies Modell cross_attn=False setzen.")
+            context = self.context_norm(context)
+
+        t_emb = self.time_mlp(diff_timestep_embedding(t, self.time_dim))
+        emb = torch.cat([t_emb, self.cond_mlp(cond)], dim=-1)
+
+        x = xt.unflatten(1, (-1, self.patch_len))   # [batch, n_tokens, patch_len]
+        x = self.input_proj(x) + self.pos_emb
+        for block in self.blocks:
+            x = block(x, emb, context, context_padding_mask)
+
+        scale, shift = self.output_modulation(emb).unsqueeze(1).chunk(2, dim=-1)
+        x = self.output_norm(x) * (1 + scale) + shift
+        return self.output_proj(x).flatten(1)       # [batch, seq_len]
+
+
+DENOISER_TYPES = {"mlp": ConditionedDenoiser, "token": TokenDenoiser}
+
+
+def build_denoiser(denoiser_cfg: dict, seq_len: int, n_features: int) -> nn.Module:
+    """
+    Erzeugt den Denoiser aus dem denoiser-Block einer Config. denoiser_cfg["type"] wählt die
+    Architektur; ohne Angabe "mlp" (Configs und Trainingshistorien der bisherigen Modelle).
+    """
+    params = dict(denoiser_cfg)
+    denoiser_type = params.pop("type", "mlp")
+    return DENOISER_TYPES[denoiser_type](seq_len=seq_len, n_features=n_features, **params)
+
+
 class DiffusionSchedule(nn.Module):
     """
     Diffusionszeitplan mit Beta- und Alpha-Werten.

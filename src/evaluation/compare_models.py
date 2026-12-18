@@ -151,7 +151,7 @@ def load_model(version: str, n_features: int, n_static_features: int, run_config
     """Rekonstruiert (model, encoder) aus einem Checkpoint; encoder ist None bei Modellen ohne Encoder."""
     checkpoint = torch.load(WEIGHTS_DIR / f"model_weights_{version}_{weights_suffix}.pth", map_location=device)
 
-    model = dm.ConditionedDenoiser(seq_len=SEQ_LEN, n_features=n_features, **run_config["denoiser"])
+    model = dm.build_denoiser(run_config["denoiser"], seq_len=SEQ_LEN, n_features=n_features)
     model.load_state_dict(checkpoint["model"])
     model.to(device)
 

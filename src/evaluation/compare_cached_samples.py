@@ -54,9 +54,11 @@ def variant_stem(version_suffix: str, variant: str, population: str = "test", ca
 #   main[_<ablation>]                   - Hauptmodell (Patch 8 h, Seed 9) und Ablationen
 #   patch_<K>h[_seed<NN>]               - Patch-Längen, ohne Seed-Suffix Seed 9
 #   baseline[_h23|_category][_seed<NN>] - Modell ohne Encoder (Vorgänger)
+#   token[_seed<NN>]                    - Token-Denoiser (x_t in Patches), ohne Seed-Suffix Seed 9
 MAIN_RE = re.compile(r"^main(?:_(\w+))?$")
 PATCH_RE = re.compile(r"^patch_(\d+)h(?:_seed(\d+))?$")
 BASELINE_RE = re.compile(r"^baseline(?:_(h23|category))?(?:_seed(\d+))?$")
+TOKEN_RE = re.compile(r"^token(?:_seed(\d+))?$")
 
 # main-Suffix -> (patch, arch); arch == "base" kennzeichnet den Patch-Längen-Vergleich.
 _MAIN_ARCH = {
@@ -85,16 +87,19 @@ def parse_version_suffix(version_suffix: str) -> dict:
         patch = "noenc"
         arch = {"h23": "baseline_h23", "category": "baseline_category"}.get(m.group(1), "baseline")
         seed, variant_tag = int(m.group(2)) if m.group(2) else 9, arch
+    elif (m := TOKEN_RE.match(version_suffix)):
+        patch, arch = "p8", "token"
+        seed, variant_tag = int(m.group(1)) if m.group(1) else 9, f"{patch}_{arch}"
     else:
         raise ValueError(f"Unerwartetes version_suffix-Schema: {version_suffix!r} (erwartet "
-                         f"'main'[_<ablation>], 'patch_<K>h'[_seed<NN>] oder 'baseline'[_h23][_seed<NN>])")
+                         f"'main'[_<ablation>], 'patch_<K>h'[_seed<NN>], 'baseline'[_h23][_seed<NN>] oder 'token'[_seed<NN>])")
     return {"seed": seed, "patch": patch, "arch": arch, "model_variant": variant_tag}
 
 
 def discover_version_suffixes() -> list[str]:
     return sorted(p.name for p in SAMPLES_DIR.iterdir()
                   if p.is_dir() and (MAIN_RE.match(p.name) or PATCH_RE.match(p.name)
-                                     or BASELINE_RE.match(p.name)))
+                                     or BASELINE_RE.match(p.name) or TOKEN_RE.match(p.name)))
 
 
 def load_cache(version_suffix: str, variant: str, population: str = "test", cache_tag: str = "") -> dict | None:

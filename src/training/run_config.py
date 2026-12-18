@@ -21,6 +21,9 @@ def _active_names(flags: dict[str, bool]) -> list[str]:
 
 _EXPECTED_TOKEN_COLUMNS = {"hourly_load", "hourly_time", "hourly_weather"}
 
+# Architekturen des Denoisers, siehe diffusion_model.build_denoiser (ohne Angabe "mlp").
+_DENOISER_TYPES = {"mlp", "token"}
+
 # Nicht mehr unterstützte Config-Schlüssel; ihr Vorkommen führt zu einem Fehler.
 _REMOVED_TRAINING_KEYS = {"y_normalization", "sensor_year_filter", "prediction_type", "diff_loss_weight",
                           "learn_variance", "vlb_weight", "min_snr_gamma", "n_bins", "val_seed",
@@ -50,6 +53,8 @@ def load_model_config(path: Path) -> dict:
     denoiser = dict(raw["model"]["denoiser"])
     _reject_removed(path, "model.denoiser", denoiser, _REMOVED_DENOISER_KEYS)
     covariate_columns = _active_names(denoiser.pop("covariate_columns"))
+    if denoiser.get("type", "mlp") not in _DENOISER_TYPES:
+        raise ValueError(f"{path}: model.denoiser.type={denoiser['type']!r} - erlaubt sind nur {sorted(_DENOISER_TYPES)}.")
 
     encoder_raw = dict(raw["model"]["encoder"])
     _reject_removed(path, "model.encoder", encoder_raw, _REMOVED_ENCODER_KEYS)

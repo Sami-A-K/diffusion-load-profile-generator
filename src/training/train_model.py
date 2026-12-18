@@ -285,7 +285,7 @@ def build_run(data: dict, run_cfg: dict) -> None:
     n_features = data["conditions_train"].shape[1]
     n_static_features = train_dataset.static_dim
 
-    model = dm.ConditionedDenoiser(seq_len=seq_len, n_features=n_features, **denoiser_cfg).to(device)
+    model = dm.build_denoiser(denoiser_cfg, seq_len=seq_len, n_features=n_features).to(device)
 
     encoder = None
     if encoder_type == "patch":

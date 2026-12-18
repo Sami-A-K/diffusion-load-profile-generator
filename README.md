@@ -78,6 +78,7 @@ Der Dateiname der Config (`config_<name>.yml`) benennt Checkpoint, Trainingshist
 | `config_patch_{1,2,4,6,12,24}h.yml` | Patch-Länge |
 | `config_patch_{1,24}h_seed{12,20}.yml` | Patch-Länge mit anderem Trainings-Seed |
 | `config_main_l3.yml` | 3 Encoder-Layer |
+| `config_token.yml` | Token-Denoiser (`denoiser.type: token`): ein Token je Stunde von x_t, Self- und Cross-Attention je Block |
 | `config_main_noenc.yml` | ohne Encoder |
 | `config_main_noh23.yml` | ohne `prev_h23` |
 | `config_main_nocat.yml` | ohne `category` |
@@ -102,7 +103,7 @@ stratifiziert nach Strom/Wärme).
 - **Sensor-Jahre ohne auswertbares Lastprofil** (über 50 % Nullstunden oder mittlere Last unter 50 W)
   sind ausgeschlossen (`build_sensor_table.implausible_years`).
 - **Decoder:** ResBlock-MLP mit FiLM-Konditionierung und einem Cross-Attention-Block direkt nach der
-  Eingangsprojektion.
+  Eingangsprojektion. Ausnahme ist `config_token.yml` (`TokenDenoiser`).
 - **Sampling:** Die x0-Schätzung wird in jedem Reverse-Schritt auf den Wertebereich des
   Trainings-Splits begrenzt (`x0bounds_<version>.json`).
 - **Jahresprofile** entstehen autoregressiv: Jeder Folgetag erhält den generierten Wert der Stunde 23

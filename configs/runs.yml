@@ -4,6 +4,7 @@ configs:
   - configs/config_main.yml
   - configs/config_main_noenc.yml
   - configs/config_main_l3.yml
+  - configs/config_token.yml
   - configs/config_patch_1h.yml
   - configs/config_patch_2h.yml
   - configs/config_patch_4h.yml

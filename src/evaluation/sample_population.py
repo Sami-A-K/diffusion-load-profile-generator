@@ -225,7 +225,7 @@ def _compute_chain_metadata(index: pd.DataFrame, max_chain_depth: int | None, an
 
 def _build_model(run_cfg: dict, n_features: int, n_static_features: int, series_features: int, device):
     """Erzeugt Denoiser und ggf. Encoder wie in train_model.build_run."""
-    model = dm.ConditionedDenoiser(seq_len=run_cfg["seq_len"], n_features=n_features, **run_cfg["denoiser"]).to(device)
+    model = dm.build_denoiser(run_cfg["denoiser"], seq_len=run_cfg["seq_len"], n_features=n_features).to(device)
     encoder = None
     if run_cfg["encoder"] == "patch":
         encoder = MeasurementSeriesPatchEncoder(
