@@ -97,7 +97,7 @@ Split 99, gefiltert auf Haushalte (537 train / 65 val / 75 test). `compare_cache
 75 Testhaushalte aus, auch für das Referenzmodell `main`, und berechnet zusätzlich die Metriken aus
 `household_metrics.py`. Abbildungen, die weitere Modelle aus `results/` lesen, benötigen den Stand auf `main`.
 
-Alle Modelle: 50 Epochen, Batch 512, Adam 1e-3, 500 Diffusionsschritte (linearer Schedule),
+Alle Modelle: 50 Epochen (Haushaltsmodelle: 20), Batch 512, Adam 1e-3, 500 Diffusionsschritte (linearer Schedule),
 EMA-Gewichte für Validierung und Checkpoints, sensorbasierter 80/10/10-Split (Seed 99,
 stratifiziert nach Strom/Wärme).
 

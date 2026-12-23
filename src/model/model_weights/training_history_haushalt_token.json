@@ -1,0 +1,106 @@
+{
+  "train_loss": [
+    0.16068876302733864,
+    0.1447601309295782,
+    0.14349871574296164,
+    0.14205812940892484,
+    0.14169182684720585,
+    0.14107339816404782,
+    0.14071190259915448,
+    0.14058513487225135,
+    0.14006947505822295,
+    0.1396863717905844,
+    0.13937677956631095,
+    0.13940601929049312,
+    0.13930389668113996,
+    0.13902884104714772,
+    0.13875654792457923,
+    0.1386138852928922,
+    0.13838943779161295,
+    0.13897860081437527,
+    0.1381546204186387,
+    0.13793823290936316
+  ],
+  "val_loss": [
+    0.20993642527386425,
+    0.14928989562759984,
+    0.1429776024903493,
+    0.1415327988001883,
+    0.14079977022097107,
+    0.14022086979965762,
+    0.13981046973683395,
+    0.13943676773289146,
+    0.13911867978650783,
+    0.13880707993625027,
+    0.13857428569503022,
+    0.13841607018232954,
+    0.13828306173427263,
+    0.1381731291592205,
+    0.1379956868494168,
+    0.13790948629272848,
+    0.13783071502190575,
+    0.13774970430605296,
+    0.13760507526088825,
+    0.13757278387595304
+  ],
+  "best_epoch": 20,
+  "best_val_loss": 0.13757278387595304,
+  "run_config": {
+    "version": "haushalt",
+    "version_suffix": "haushalt_token",
+    "location_usage": [
+      "Haushalt"
+    ],
+    "split": {
+      "train": 0.8,
+      "val": 0.1,
+      "test": 0.1,
+      "seed": 99
+    },
+    "covariate_columns": [
+      "cyclical_time",
+      "is_holiday",
+      "daily_weather",
+      "prev_h23"
+    ],
+    "denoiser": {
+      "type": "token",
+      "hidden_dim": 128,
+      "time_dim": 64,
+      "n_layers": 3,
+      "num_heads": 4,
+      "ffn_dim": 256,
+      "patch_len": 1,
+      "context_dim": 128,
+      "cross_attn": true,
+      "cross_attn_dropout": 0.1
+    },
+    "encoder": "patch",
+    "encoder_params": {
+      "num_layers": 1,
+      "nhead": 16,
+      "dim_feedforward": 256,
+      "dropout": 0.2,
+      "patch_len": 8,
+      "stride": 8
+    },
+    "token_columns": [
+      "hourly_load",
+      "hourly_time",
+      "hourly_weather"
+    ],
+    "measurement_min_days": 1,
+    "measurement_max_days": 14,
+    "seed": 9,
+    "batch_size": 512,
+    "learning_rate": 0.001,
+    "diffusion_steps": 500,
+    "seq_len": 24,
+    "epochs": 20,
+    "noise_schedule": "linear",
+    "bf16_supported": true,
+    "amp_dtype": "bfloat16"
+  },
+  "n_features": 9,
+  "n_static_features": 10
+}

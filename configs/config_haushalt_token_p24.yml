@@ -50,4 +50,4 @@ training:
   learning_rate: 0.001
   diffusion_steps: 500
   seq_len: 24
-  epochs: 50
+  epochs: 20
